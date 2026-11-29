@@ -1,0 +1,57 @@
+# Antigravity hooks
+
+Cuelight uses Antigravity's global lifecycle hooks in `~/.gemini/config/hooks.json`, shared across the VS Code extension, Antigravity CLI, Antigravity IDE, and Antigravity App. Cuelight owns only the top-level `"cuelight"` key in that file; all other named hooks are preserved.
+
+## State mapping
+
+The hook receives a camelCase JSON payload on stdin and writes `~/.cuelight/sessions/antigravity-<conversationId>.json`.
+
+| Event | New state |
+|---|---|
+| `SessionStart` | `idle` |
+| `PreInvocation` | `working` |
+| `PreToolUse` (`matcher: "ask_question\|ask_permission"`) | `waiting` |
+| `PostToolUse` (`matcher: "ask_question\|ask_permission"`) | `working` |
+| `Stop` | `done` (stays `working` when `fullyIdle` is `false` and `terminationReason` is not `USER_CANCELED`) |
+
+`PreToolUse` and `PostToolUse` use grouped `{ "matcher": "...", "hooks": [...] }` entries, while `SessionStart`, `PreInvocation`, and `Stop` use flat handler arrays directly under the event key.
+
+## Input and output contract
+
+Because Antigravity payloads differ from Claude Code and Codex, `Cuelight hook antigravity <event>` normalizes the input into the shared session schema:
+
+- `conversationId` → `session_id`
+- `cwd` (falling back to `workspacePaths[0]` when `cwd` is missing or empty, with trailing `/` trimmed except for `"/"`) → `cwd`
+- `hookEventName` (falling back to the CLI `<event>` argument) → `hook_event_name`
+
+Unlike Claude Code and Codex hooks (which must stay silent on stdout), Antigravity hooks must return a JSON object on stdout and always exit with code 0:
+
+- `PreToolUse`: `{"decision":"allow"}`
+- All other events: `{}`
+
+The installed command includes a shell fallback so Antigravity still receives valid JSON if the app was deleted:
+
+```sh
+~/.cuelight/bin/cuelight hook antigravity <event> 2>/dev/null || printf '{}\n'
+```
+
+(`printf '{"decision":"allow"}\n'` for `PreToolUse`).
+
+## Known limitations
+
+- **`waiting` coverage**: Antigravity does not expose a generic `PermissionRequest` or `Notification` hook when its permission policy pauses to ask for command or edit approval. Only explicit `ask_question` and `ask_permission` tool calls transition the light to `waiting`.
+- **No `SessionEnd` and no PID**: Antigravity does not expose a host PID or emit `SessionEnd` when the side panel closes. Once a `done` turn is seen (window focused), the light returns to `idle`, and stale session files are removed after 24 hours.
+- **Subagents**: Subagent conversations share the workspace and emit `Stop` independently.
+
+## Installation and removal
+
+On launch, Cuelight:
+
+1. reads `~/.gemini/config/hooks.json` if it exists;
+2. leaves the file untouched if it is not a valid JSON object, or if an existing `"cuelight"` key does not contain `.cuelight/bin/cuelight hook`;
+3. sets `"cuelight"` to Cuelight's hook entries without modifying other top-level hooks;
+4. backs up an existing file as `hooks.json.cuelight-backup-<date>` before writing atomically.
+
+`Cuelight uninstall` removes only a `"cuelight"` entry containing `.cuelight/bin/cuelight hook`, using the same backup behavior.
+
+Reference: [Antigravity hooks documentation](https://antigravity.google/docs/hooks).

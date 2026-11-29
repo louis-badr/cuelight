@@ -2,7 +2,7 @@
 
 ## Role
 
-Show **one light per open VS Code window**, in the project's color, reflecting the most urgent Claude Code or Codex state in that project. On click, bring the right VS Code window to the front and make it fill the screen.
+Show **one light per open VS Code window**, in the project's color, reflecting the most urgent Claude Code, Codex, or Antigravity state in that project. On click, bring the right VS Code window to the front and make it fill the screen.
 
 ## Shape
 
@@ -13,13 +13,13 @@ Show **one light per open VS Code window**, in the project's color, reflecting t
 - Each light gets a new `autosaveName` (`light-<UUID>`) when it is created. macOS puts an item back where an item of the same name was (a Cmd-drag position, for instance), which can be away from the other lights; with the default names (`Item-0`, `Item-1`…) re-created lights went back to their old places and stayed split. An item with a new name lands at the left end.
 - Color computed with the algorithm in [color.md](color.md) (same palettes and test vectors as the extension).
 - Started by the VS Code extension when a window opens (`open -g -b com.louisbadr.cuelight`), not at login.
-- The same binary is the Claude Code and Codex hook (`Cuelight hook <agent>`, see [claude-hooks.md](claude-hooks.md) and [codex-hooks.md](codex-hooks.md)).
+- The same binary is the Claude Code, Codex, and Antigravity hook (`Cuelight hook <agent>`, see [claude-hooks.md](claude-hooks.md), [codex-hooks.md](codex-hooks.md), and [antigravity-hooks.md](antigravity-hooks.md)).
 
 ## Automatic setup
 
 On every launch, in the background, the app installs whatever is missing (nothing happens if everything is in place):
 1. the `~/.cuelight/bin/cuelight` link to its binary;
-2. the hooks in `~/.claude/settings.json` and `~/.codex/hooks.json` (backup, then merge; see [claude-hooks.md](claude-hooks.md) and [codex-hooks.md](codex-hooks.md));
+2. the hooks in `~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json` (backup, then merge; see [claude-hooks.md](claude-hooks.md), [codex-hooks.md](codex-hooks.md), and [antigravity-hooks.md](antigravity-hooks.md));
 3. the VS Code extension: if `~/.vscode/extensions/louisbadr.cuelight-<version>` doesn't exist, it runs `code --install-extension cuelight.vsix --force` with the `.vsix` embedded in `Contents/Resources`.
 
 A plain link in `~/.vscode/extensions` isn't enough: VS Code keeps a registry (`extensions.json`) and ignores folders dropped there by hand.

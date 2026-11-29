@@ -3,7 +3,7 @@
 ## Overview
 
 ```
- VS Code (one window per project)        Claude Code / Codex (one or more sessions)
+ VS Code (one window per project)        Claude Code / Codex / Antigravity
  ┌───────────────────────────┐           ┌───────────────────────────┐
  │ Cuelight extension        │           │ hooks → Cuelight hook     │
  │  - color = hash(name)     │           └─────────────┬─────────────┘
@@ -38,7 +38,7 @@ This is the contract between the pieces. Change this format here first, then in 
 │   └── <window-id>.json      written by the VS Code extension
 ├── sessions/
 │   └── <agent>-<session-id>.json
-│                              written by Claude Code or Codex hooks
+│                              written by Claude Code, Codex, or Antigravity hooks
 ├── settings.json             optional, written by the app (chosen palette)
 └── colors.json               optional, written by hand (forced colors)
 ```
@@ -71,7 +71,7 @@ One file per VS Code window open on a folder. No color in it.
 
 ### `sessions/<agent>-<session-id>.json`
 
-One file per Claude Code or Codex session, written by the hook (the app's binary run as `Cuelight hook claude` or `Cuelight hook codex`; see [docs/claude-hooks.md](docs/claude-hooks.md) and [docs/codex-hooks.md](docs/codex-hooks.md)).
+One file per Claude Code, Codex, or Antigravity session, written by the hook (the app's binary run as `Cuelight hook claude`, `Cuelight hook codex`, or `Cuelight hook antigravity <event>`; see [docs/claude-hooks.md](docs/claude-hooks.md), [docs/codex-hooks.md](docs/codex-hooks.md), and [docs/antigravity-hooks.md](docs/antigravity-hooks.md)).
 
 ```json
 {
@@ -85,10 +85,10 @@ One file per Claude Code or Codex session, written by the hook (the app's binary
 
 - `state` ∈ `idle` | `working` | `waiting` | `done`. `done`: the agent finished its turn (`Stop`). `idle`: nothing was asked yet in this session.
 - `updatedAt`: when the hook wrote this `state`.
-- `agent`: `claude` or `codex`.
-- `pid`: the Claude Code process when available through `CLAUDE_PID`. Codex does not expose its host PID to hooks, so Codex records use an empty string and are removed by `SessionEnd` (or after 24 hours as crash recovery).
-- `event`: the last event received, reduced to `session_id`, `cwd` and `hook_event_name` (the full event can carry large tool outputs). The app reads `cwd` from it.
-- Deleted when the session ends (`SessionEnd` hook).
+- `agent`: `claude`, `codex`, or `antigravity`.
+- `pid`: the Claude Code process when available through `CLAUDE_PID`. Neither Codex nor Antigravity exposes a host PID to hooks, so their records use an empty string; Codex sessions are removed by `SessionEnd`, while Antigravity has no `SessionEnd`, so both rely on a 24-hour fallback for crash/staleness recovery.
+- `event`: the last event received, normalized to `session_id`, `cwd` and `hook_event_name` (the full event can carry large tool outputs). The app reads `cwd` from it.
+- Deleted when the session ends (`SessionEnd` hook, where supported).
 
 ### `colors.json` (optional)
 
@@ -114,7 +114,7 @@ Settings chosen in the app's menu (right-click on a light). Written by the app, 
 
 - `install.sh` (run through `curl … | bash`) downloads the source, calls `build.sh` to make `Cuelight.app` (which embeds the VS Code extension as a `.vsix`), moves it to `~/Applications` and starts it. Run from a clone, it uses the local source.
 - `install.sh --uninstall` runs `Cuelight uninstall` (removes the hooks and the extension), then deletes the app and `~/.cuelight/`.
-- **On every launch**, the app installs whatever is missing: the `~/.cuelight/bin/cuelight` link, the hooks in `~/.claude/settings.json` and `~/.codex/hooks.json` (backup, then merge), and the VS Code extension (through the `code` CLI, if this version isn't installed yet). Codex asks the user to review and trust newly installed hooks before running them.
+- **On every launch**, the app installs whatever is missing: the `~/.cuelight/bin/cuelight` link, the hooks in `~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json` (backup, then merge), and the VS Code extension (through the `code` CLI, if this version isn't installed yet). Codex asks the user to review and trust newly installed hooks before running them.
 - **When a VS Code window opens**, the extension starts the app if it isn't running (`open -g -b com.louisbadr.cuelight`).
 
 ## Which lights to show

@@ -1,7 +1,7 @@
 // Cuelight menu bar app.
-// One colored circle per open VS Code window, showing Claude Code or Codex's state there.
+// One colored circle per open VS Code window, showing Claude Code, Codex, or Antigravity's state there.
 // The same binary is also the agent hook (`Cuelight hook <agent>`), and installs itself on launch
-// (hooks in ~/.claude/settings.json and ~/.codex/hooks.json, VS Code extension). Build: ./build.sh
+// (hooks in ~/.claude/settings.json, ~/.codex/hooks.json, and ~/.gemini/config/hooks.json, VS Code extension). Build: ./build.sh
 import AppKit
 import CryptoKit
 
@@ -54,9 +54,65 @@ func runHook(agent: String) -> Never {
     exit(0)
 }
 
+/// Antigravity expects JSON on stdout (unlike Claude Code and Codex, which must stay silent).
+func exitAntigravityHook(eventName: String?) -> Never {
+    let payload = eventName == "PreToolUse" ? #"{"decision":"allow"}"# + "\n" : "{}\n"
+    FileHandle.standardOutput.write(Data(payload.utf8))
+    exit(0)
+}
+
+/// Writes ~/.cuelight/sessions/antigravity-<conversationId>.json, outputs JSON on stdout, and always exits 0.
+func runAntigravityHook(eventArg: String?) -> Never {
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    guard let event = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] else {
+        exitAntigravityHook(eventName: eventArg)
+    }
+    let rawEventName = event["hookEventName"] as? String
+    let eventName = (rawEventName?.isEmpty == false) ? rawEventName : eventArg
+    guard let session = event["conversationId"] as? String, !session.isEmpty, !session.contains("/") else {
+        exitAntigravityHook(eventName: eventName)
+    }
+    let rawCwd = (event["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        ?? (event["workspacePaths"] as? [String])?.first(where: { !$0.isEmpty })
+    guard let rawCwd else { exitAntigravityHook(eventName: eventName) }
+    let trimmedCwd = rawCwd.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+    let cwd = trimmedCwd.isEmpty ? "/" : trimmedCwd
+
+    let state: String
+    switch eventName {
+    case "SessionStart": state = "idle"
+    case "PreInvocation", "PostToolUse": state = "working"
+    case "PreToolUse":
+        let toolName = (event["toolCall"] as? [String: Any])?["name"] as? String
+        state = (toolName == "ask_question" || toolName == "ask_permission") ? "waiting" : "working"
+    case "Stop":
+        let fullyIdle = event["fullyIdle"] as? Bool ?? true
+        let reason = event["terminationReason"] as? String ?? ""
+        state = (!fullyIdle && reason != "USER_CANCELED") ? "working" : "done"
+    default: exitAntigravityHook(eventName: eventName)
+    }
+
+    let dir = stateDir.appendingPathComponent("sessions")
+    let file = dir.appendingPathComponent("antigravity-\(session).json")
+    let record: [String: Any] = [
+        "agent": "antigravity",
+        "state": state,
+        "updatedAt": isoFormatter.string(from: Date()),
+        "pid": "",
+        "event": ["session_id": session, "cwd": cwd, "hook_event_name": eventName ?? ""],
+    ]
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    if let data = try? JSONSerialization.data(withJSONObject: record) { try? data.write(to: file, options: .atomic) }
+    exitAntigravityHook(eventName: eventName)
+}
+
 if CommandLine.arguments.dropFirst().first == "hook" {
-    let agent = CommandLine.arguments.dropFirst(2).first == "codex" ? "codex" : "claude"
-    runHook(agent: agent)
+    let args = Array(CommandLine.arguments.dropFirst(2))
+    switch args.first {
+    case "antigravity": runAntigravityHook(eventArg: args.dropFirst().first)
+    case "codex": runHook(agent: "codex")
+    default: runHook(agent: "claude")
+    }
 }
 
 // MARK: - Setup: run at every launch, does nothing when everything is already in place
@@ -76,6 +132,7 @@ func setUp() {
     linkHookBinary()
     updateClaudeHooks(install: true)
     updateCodexHooks(install: true)
+    updateAntigravityHooks(install: true)
     installVSCodeExtension()
 }
 
@@ -83,6 +140,7 @@ func setUp() {
 func uninstall() -> Never {
     updateClaudeHooks(install: false)
     updateCodexHooks(install: false)
+    updateAntigravityHooks(install: false)
     if let cli = vscodeCLI() {
         let p = Process()
         p.executableURL = cli
@@ -187,6 +245,59 @@ func updateCodexHooks(install: Bool) {
     } catch { log("Codex hooks write: \(error)") }
 }
 
+func containsHookMarker(_ value: Any) -> Bool {
+    if let s = value as? String { return s.contains(hookMarker) }
+    if let arr = value as? [Any] { return arr.contains(where: containsHookMarker) }
+    if let dict = value as? [String: Any] { return dict.values.contains(where: containsHookMarker) }
+    return false
+}
+
+func antigravityHookCommand(_ event: String) -> String {
+    let fallback = event == "PreToolUse" ? #"{"decision":"allow"}"# : "{}"
+    return "~/\(hookMarker) antigravity \(event) 2>/dev/null || printf '\(fallback)\\n'"
+}
+
+func antigravityHookEntry() -> [String: Any] {
+    func handler(_ event: String) -> [String: Any] { ["type": "command", "command": antigravityHookCommand(event)] }
+    return [
+        "SessionStart": [handler("SessionStart")],
+        "PreInvocation": [handler("PreInvocation")],
+        "PreToolUse": [["matcher": "ask_question|ask_permission", "hooks": [handler("PreToolUse")]]],
+        "PostToolUse": [["matcher": "ask_question|ask_permission", "hooks": [handler("PostToolUse")]]],
+        "Stop": [handler("Stop")],
+    ]
+}
+
+/// Sets or removes the "cuelight" hook in ~/.gemini/config/hooks.json, after a backup. Other named hooks are left untouched.
+func updateAntigravityHooks(install: Bool) {
+    let url = home.appendingPathComponent(".gemini/config/hooks.json")
+    var original: [String: Any] = [:]
+    if let data = try? Data(contentsOf: url) {
+        guard let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            log("~/.gemini/config/hooks.json is not plain JSON, hooks not installed"); return
+        }
+        original = parsed
+    }
+    if let existing = original["cuelight"], !containsHookMarker(existing) {
+        log("unexpected cuelight entry in ~/.gemini/config/hooks.json, hooks not touched"); return
+    }
+    var root = original
+    root["cuelight"] = install ? antigravityHookEntry() : nil
+    if NSDictionary(dictionary: root).isEqual(to: original) { return }
+
+    let fm = FileManager.default
+    if fm.fileExists(atPath: url.path) {
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let backup = url.deletingLastPathComponent().appendingPathComponent("hooks.json.cuelight-backup-\(stamp)")
+        do { try fm.copyItem(at: url, to: backup) } catch { log("Antigravity hooks backup: \(error)"); return }
+    }
+    do {
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try data.write(to: url, options: .atomic)
+    } catch { log("Antigravity hooks write: \(error)") }
+}
+
 /// Installs the bundled .vsix with VS Code's CLI, unless this version is already installed.
 func installVSCodeExtension() {
     guard let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
@@ -272,8 +383,8 @@ func statesByWindow(_ windows: [ProjectWindow]) -> (states: [String: AgentState]
               let event = json["event"] as? [String: Any],
               let cwd = event["cwd"] as? String else { continue }
         if let pid = pidValue(json["pid"]), !isAlive(pid) { try? FileManager.default.removeItem(at: url); continue }
-        // Codex does not expose its host PID to hooks. SessionEnd normally removes the file; this
-        // fallback prevents a crashed client from leaving a light behind forever.
+        // Neither Codex nor Antigravity exposes a host PID to hooks (and Antigravity has no SessionEnd).
+        // This 24-hour fallback prevents a crashed or stale client from leaving a light behind forever.
         if pidValue(json["pid"]) == nil,
            let updatedAt = (json["updatedAt"] as? String).flatMap(isoFormatter.date(from:)),
            Date().timeIntervalSince(updatedAt) > 24 * 60 * 60 {
