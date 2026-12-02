@@ -319,11 +319,10 @@ func vscodeCLI() -> URL? {
 
 if CommandLine.arguments.dropFirst().first == "uninstall" { uninstall() }
 
-enum AgentState: Int { case none = 0, idle, working, done, waiting   // higher = more urgent
+enum AgentState: Int { case idle = 0, working, done, waiting   // higher = more urgent
     var label: String {
         switch self {
-        case .none: return "No agent running"
-        case .idle: return "Agent idle"
+        case .idle: return "Idle"
         case .working: return "Agent working"
         case .done: return "Agent done"
         case .waiting: return "Agent needs you"
@@ -436,6 +435,23 @@ func setSetting(_ key: String, _ value: Any) {
     if let data = try? JSONSerialization.data(withJSONObject: settings) { try? data.write(to: settingsFile, options: .atomic) }
 }
 
+/// Projects pinned from the menu (settings.json "pinned"), listed in the right-click menu to open them in one click.
+func pinnedProjects() -> [(path: String, name: String)] {
+    ((readJSON(settingsFile)?["pinned"] as? [[String: Any]]) ?? []).compactMap { entry in
+        guard let path = entry["path"] as? String, let name = entry["name"] as? String else { return nil }
+        return (path, name)
+    }
+}
+
+func setPinnedProjects(_ pins: [(path: String, name: String)]) {
+    setSetting("pinned", pins.map { ["path": $0.path, "name": $0.name] })
+}
+
+/// Same id as the extension's windows/<id>.json: first 12 hex characters of the SHA-1 of the folder's path.
+func windowID(_ path: String) -> String {
+    String(Insecure.SHA1.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined().prefix(12))
+}
+
 /// Chime when an agent finishes (settings.json "sound"), off by default.
 func soundEnabled() -> Bool { readJSON(settingsFile)?["sound"] as? Bool ?? false }
 
@@ -492,34 +508,52 @@ func chimeSound(for name: String) -> NSSound? {
 
 // One status item per window, so each one is its own button. Narrower than squareLength:
 // macOS adds its own spacing between items.
-let itemWidth: CGFloat = 12
+let itemWidth: CGFloat = 16
 
-let circleDiameter: CGFloat = 12
+let circleDiameter: CGFloat = 16
 
+/// Every state is drawn in the full project color (no transparency: a pale light is hard to see and dulls the color).
 func circleImage(color: NSColor, state: AgentState) -> NSImage {
-    let height: CGFloat = 16, d = circleDiameter
+    let height: CGFloat = 18, d = circleDiameter
     let image = NSImage(size: NSSize(width: itemWidth, height: height), flipped: false) { _ in
         let rect = NSRect(x: (itemWidth - d) / 2, y: (height - d) / 2, width: d, height: d)
+        let disc = NSBezierPath(ovalIn: rect)
+        color.setStroke(); color.setFill()
         switch state {
-        case .none:
-            let ring = NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1))
-            ring.lineWidth = 2
-            color.setStroke(); ring.stroke()
         case .idle:
-            color.withAlphaComponent(0.3).setFill(); NSBezierPath(ovalIn: rect).fill()
-        case .done:
-            color.setFill(); NSBezierPath(ovalIn: rect).fill()
+            disc.fill()
         case .working:
-            // Tinted disc; the turning arc is a separate layer (spinnerLayer).
-            color.withAlphaComponent(0.3).setFill(); NSBezierPath(ovalIn: rect).fill()
+            break   // only the turning arc, a separate layer (spinnerLayer)
+        case .done:
+            disc.fill()
+            NSColor.white.setFill(); NSBezierPath(ovalIn: rect.insetBy(dx: d / 3, dy: d / 3)).fill()
         case .waiting:
-            color.setFill(); NSBezierPath(ovalIn: rect).fill()
-            NSColor.white.setFill(); NSBezierPath(ovalIn: rect.insetBy(dx: 4, dy: 4)).fill()
+            disc.fill()
+            drawQuestionMark(in: rect)
         }
         return true
     }
     image.isTemplate = false
     return image
+}
+
+/// SF Pro Rounded, bold: softer than the default system font at this size.
+func roundedFont(size: CGFloat) -> NSFont {
+    let base = NSFont.systemFont(ofSize: size, weight: .bold)
+    return base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? base
+}
+
+/// White "?" centered on its glyph's own bounds (not the font's line box), so it sits in the middle of the disc.
+func drawQuestionMark(in rect: NSRect) {
+    let attrs: [NSAttributedString.Key: Any] = [.font: roundedFont(size: rect.height * 0.75),
+                                                .foregroundColor: NSColor.white]
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: "?", attributes: attrs))
+    guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    ctx.textMatrix = .identity
+    ctx.textPosition = .zero   // the image bounds are measured from the current text position
+    let glyph = CTLineGetImageBounds(line, ctx)
+    ctx.textPosition = CGPoint(x: rect.midX - glyph.midX, y: rect.midY - glyph.midY)
+    CTLineDraw(line, ctx)
 }
 
 /// Arc turning around the edge of a working circle. Core Animation spins it in the render server,
@@ -530,12 +564,13 @@ func spinnerLayer(color: NSColor, in bounds: NSRect, scale: CGFloat) -> CAShapeL
     layer.contentsScale = scale
     let center = CGPoint(x: bounds.midX - bounds.minX, y: bounds.midY - bounds.minY)
     let path = CGMutablePath()
-    path.addArc(center: center, radius: circleDiameter / 2 - 1.25,
-                startAngle: 0, endAngle: -110 * .pi / 180, clockwise: true)
+    let lineWidth = circleDiameter * 0.2
+    path.addArc(center: center, radius: (circleDiameter - lineWidth) / 2,
+                startAngle: 0, endAngle: -270 * .pi / 180, clockwise: true)
     layer.path = path
     layer.fillColor = nil
     layer.strokeColor = color.cgColor
-    layer.lineWidth = 2.5
+    layer.lineWidth = lineWidth
     layer.lineCap = .round
     let spin = CABasicAnimation(keyPath: "transform.rotation.z")
     spin.fromValue = 0
@@ -549,12 +584,16 @@ func spinnerLayer(color: NSColor, in bounds: NSRect, scale: CGFloat) -> CAShapeL
 
 // MARK: - Focus + maximize the VS Code window
 
-func focusAndMaximize(_ window: ProjectWindow) {
-    // VS Code reuses the window already open on this folder and brings it to the front.
+/// VS Code reuses the window already open on this folder and brings it to the front, or opens a new one.
+func openInVSCode(_ path: String) {
     let open = Process()
     open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    open.arguments = ["-a", "Visual Studio Code", window.path]
+    open.arguments = ["-a", "Visual Studio Code", path]
     try? open.run()
+}
+
+func focusAndMaximize(_ window: ProjectWindow) {
+    openInVSCode(window.path)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { maximizeFocusedVSCodeWindow() }
 }
 
@@ -589,6 +628,7 @@ func maximizeFocusedVSCodeWindow() {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var items: [String: NSStatusItem] = [:]
     var windows: [String: ProjectWindow] = [:]
+    var pendingMaximize: (id: String, at: Date)?   // pinned project opened from the menu, maximized once its window shows up
     var states: [String: AgentState] = [:]
     var colors: [String: NSColor] = [:]        // by window name; cleared when colors.json or settings.json change
     var images: [String: NSImage] = [:]        // cache: "<color>-<state>"
@@ -677,6 +717,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let result = statesByWindow(open)
         states = result.states
         chimeForNewResults(result.unseenDone, names: Dictionary(open.map { ($0.id, $0.name) }) { a, _ in a })
+
+        if let pending = pendingMaximize {
+            if Date().timeIntervalSince(pending.at) > 30 { pendingMaximize = nil }
+            else if open.contains(where: { $0.id == pending.id }) {
+                pendingMaximize = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { maximizeFocusedVSCodeWindow() }
+            }
+        }
+
         for w in open where colors[w.name] == nil { colors[w.name] = colorFor(w.name) }
         let ids = Set(open.map(\.id))
         for (id, item) in items where !ids.contains(id) {
@@ -724,7 +773,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func redraw() {
         for (id, item) in items {
             guard let w = windows[id], let button = item.button else { continue }
-            let state = states[id] ?? AgentState.none
+            let state = states[id] ?? AgentState.idle
             let color = colors[w.name] ?? colorFor(w.name)
             let key = "\(color.description)-\(state.rawValue)"
             if shown[id] != key {
@@ -753,8 +802,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let id = sender.identifier?.rawValue, let w = windows[id] else { return }
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
-            menu.addItem(withTitle: "\(w.name)  ·  \((states[id] ?? AgentState.none).label)", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: "\(w.name)  ·  \((states[id] ?? AgentState.idle).label)", action: nil, keyEquivalent: "")
             menu.addItem(.separator())
+            addPinnedProjects(to: menu)
             let paletteMenu = NSMenu()
             for p in palettes {
                 let entry = paletteMenu.addItem(withTitle: p.label, action: #selector(choosePalette(_:)), keyEquivalent: "")
@@ -763,6 +813,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 entry.state = p.id == currentPalette() ? .on : .off
             }
             menu.addItem(withTitle: "Palette", action: nil, keyEquivalent: "").submenu = paletteMenu
+            let pin = menu.addItem(withTitle: "Pin \(w.name)", action: #selector(togglePin(_:)), keyEquivalent: "")
+            pin.target = self
+            pin.representedObject = id
+            pin.state = pinnedProjects().contains { $0.path == w.path } ? .on : .off
             let sound = menu.addItem(withTitle: "Sound When Done", action: #selector(toggleSound(_:)), keyEquivalent: "")
             sound.target = self
             sound.representedObject = w.name
@@ -773,6 +827,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             focusAndMaximize(w)
         }
+    }
+
+    /// The pinned projects, by name, each with a dot of its color. Clicking one opens it; with Option held,
+    /// the items become "Unpin <name>", to remove a project that isn't open.
+    func addPinnedProjects(to menu: NSMenu) {
+        let pins = pinnedProjects().sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        if pins.isEmpty { return }
+        menu.addItem(withTitle: "Pinned Projects", action: nil, keyEquivalent: "")
+        for pin in pins {
+            let open = menu.addItem(withTitle: pin.name, action: #selector(openPinned(_:)), keyEquivalent: "")
+            open.target = self
+            open.representedObject = pin.path
+            open.image = menuDot(colors[pin.name] ?? colorFor(pin.name))
+            open.indentationLevel = 1
+            let unpin = menu.addItem(withTitle: "Unpin \(pin.name)", action: #selector(unpin(_:)), keyEquivalent: "")
+            unpin.target = self
+            unpin.representedObject = pin.path
+            unpin.image = open.image
+            unpin.indentationLevel = 1
+            unpin.isAlternate = true
+            unpin.keyEquivalentModifierMask = .option
+        }
+        menu.addItem(.separator())
+    }
+
+    func menuDot(_ color: NSColor) -> NSImage {
+        NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
+            color.setFill(); NSBezierPath(ovalIn: rect).fill(); return true
+        }
+    }
+
+    /// Brings the project's window to the front, or opens it and maximizes its window once the extension declares it.
+    @objc func openPinned(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        let id = windowID(path)
+        if let w = windows[id] { focusAndMaximize(w); return }
+        openInVSCode(path)
+        pendingMaximize = (id, Date())
+    }
+
+    @objc func unpin(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        setPinnedProjects(pinnedProjects().filter { $0.path != path })
+    }
+
+    @objc func togglePin(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let w = windows[id] else { return }
+        var pins = pinnedProjects()
+        if pins.contains(where: { $0.path == w.path }) { pins.removeAll { $0.path == w.path } }
+        else { pins.append((w.path, w.name)) }
+        setPinnedProjects(pins)
     }
 
     @objc func choosePalette(_ sender: NSMenuItem) {

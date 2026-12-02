@@ -7,7 +7,7 @@ Show **one light per open VS Code window**, in the project's color, reflecting t
 ## Shape
 
 - Agent app: no Dock icon, no window (`LSUIElement`).
-- One `NSStatusItem` per file in `~/.cuelight/windows/`, added or removed as those files appear or disappear. Each one is a separate button, 12 pt wide (the size of the light) instead of the standard square width, so the lights take less room.
+- One `NSStatusItem` per file in `~/.cuelight/windows/`, added or removed as those files appear or disappear. Each one is a separate button, 16 pt wide (the size of the light) instead of the standard square width, so the lights take less room.
 - Don't group them into a single item (tried twice and dropped). Since macOS 27 the system draws the menu bar itself: on a click it highlights the whole item and only calls the item's action, so subviews of the button never get the click and a single light can't be highlighted.
 - Kept side by side: macOS puts a new icon at the left end of the icons, so an icon added between two lights created at different times (another app's, or a light for a window opened later) splits them. Half a second after the lights stop moving (`NSWindow.didMoveNotification`), the app compares the frames of their windows. If there is a gap, it removes all the lights and re-creates them at once, which puts them back side by side at the left end. It tries once until they are seen side by side again, so it can't loop if macOS keeps them apart (crowded menu bar).
 - Each light gets a new `autosaveName` (`light-<UUID>`) when it is created. macOS puts an item back where an item of the same name was (a Cmd-drag position, for instance), which can be away from the other lights; with the default names (`Item-0`, `Item-1`…) re-created lights went back to their old places and stayed split. An item with a new name lands at the left end.
@@ -26,13 +26,14 @@ A plain link in `~/.vscode/extensions` isn't enough: VS Code keeps a registry (`
 
 ## Drawing the states
 
+Every state is drawn in the full project color, never transparent: a pale light was almost invisible in the menu bar and dulled the color.
+
 | State | Drawing |
 |---|---|
-| no agent | empty ring, project color |
-| `idle` | pale disc (project color at 30%): nothing to do |
-| `working` | loading spinner: the pale disc, with an arc turning along its edge (one turn per second, animated by Core Animation so the app doesn't wake up for each frame) |
-| `done` | solid disc, project color: the light is on, a result is waiting to be seen |
-| `waiting` | solid disc with a white dot in the center, to catch the eye |
+| `idle`, or no agent | solid disc: nothing to do (an open window with no agent session looks the same, a separate drawing was more confusing than useful) |
+| `working` | loading spinner: a three-quarter arc turning, nothing in the center (one turn per second, animated by Core Animation so the app doesn't wake up for each frame) |
+| `done` | solid disc with a white dot in the center: a result is waiting to be seen |
+| `waiting` | solid disc with a white question mark, to catch the eye |
 
 The light is drawn by hand (not a template image), since the color is the information.
 
@@ -52,13 +53,27 @@ This needs the **Accessibility** permission (System Settings → Privacy & Secur
 ```
 my-app  ·  Agent needs you
 ─────────────────────────────
+Pinned Projects
+   ● api                      (⌥: Unpin api)
+   ● website
+─────────────────────────────
 Palette  ▸  Vivid ✓ / Pastel
+Pin my-app
 Sound When Done
 ─────────────────────────────
 Quit Cuelight
 ```
 
-The palette and the sound are saved in `~/.cuelight/settings.json` (see ARCHITECTURE.md). The app redraws its lights right away, and the extension recolors the title bar within about a second.
+The palette, the pins and the sound are saved in `~/.cuelight/settings.json` (see ARCHITECTURE.md). The app redraws its lights right away, and the extension recolors the title bar within about a second.
+
+## Pinned projects
+
+A list of projects to open in one click, in the right-click menu of any light. Pinned projects don't get a light of their own: there can be many more of them than fit in the menu bar.
+
+- **Pin <name>** (checked when pinned) adds or removes the project of the light that was right-clicked. The only way to pin is from the light of an open window.
+- Saved in the `pinned` list of `~/.cuelight/settings.json`, with the `path` and `name` of the window, so the menu shows the project's color.
+- The menu lists them by name (case-insensitive), each with a dot of its color. Clicking one brings its window to the front and fills the screen if it is open (same as clicking its light). Otherwise `open -a "Visual Studio Code" <path>` opens it; the window takes a moment to appear, so instead of waiting 0.6 s, the app maximizes it as soon as its `windows/` file shows up (given up after 30 s). The window file's id is the SHA-1 of the path (see ARCHITECTURE.md).
+- Holding Option turns each entry into **Unpin <name>** (alternate menu items), to remove a project that isn't open.
 
 ## Sound
 

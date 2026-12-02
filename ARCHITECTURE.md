@@ -39,7 +39,7 @@ This is the contract between the pieces. Change this format here first, then in 
 ├── sessions/
 │   └── <agent>-<session-id>.json
 │                              written by Claude Code, Codex, or Antigravity hooks
-├── settings.json             optional, written by the app (chosen palette)
+├── settings.json             optional, written by the app (palette, sound, pinned projects)
 └── colors.json               optional, written by hand (forced colors)
 ```
 
@@ -103,11 +103,12 @@ Forces a project's color when two projects land on the same one. Read by the ext
 Settings chosen in the app's menu (right-click on a light). Written by the app, read by the extension **and** the app. Missing = defaults.
 
 ```json
-{ "palette": "vivid", "sound": true }
+{ "palette": "vivid", "sound": true, "pinned": [{ "path": "/Users/me/Projects/my-app", "name": "my-app" }] }
 ```
 
 - `palette` ∈ `vivid` | `pastel` (default `vivid`, also used for unknown values, such as the former `soft`). See [docs/color.md](docs/color.md).
 - `sound`: play a short chime when an agent finishes its turn and the result isn't seen yet (default `false`). Read only by the app; the extension ignores it. See [docs/menubar-app.md](docs/menubar-app.md).
+- `pinned`: projects listed in the app's right-click menu, to open them in one click (default none). `path` and `name` are copied from the window's `windows/<window-id>.json` when the project is pinned, so the menu shows the project's color. Read only by the app; the extension ignores it.
 - The extension watches this file and recolors the title bar when it changes.
 
 ## Install and launch
@@ -119,7 +120,7 @@ Settings chosen in the app's menu (right-click on a light). Written by the app, 
 
 ## Which lights to show
 
-**One light per file in `windows/`**, that is per open VS Code window. An agent session with no matching VS Code window (terminal only) gets no light.
+**One light per file in `windows/`**, that is per open VS Code window. Pinned projects get no light of their own. An agent session with no matching VS Code window (terminal only) gets no light.
 
 ## Matching a session to a window
 
@@ -127,7 +128,7 @@ A session's `cwd` can be a subfolder of the project. The app matches each sessio
 
 ## State of a light
 
-- No matching session: *no agent* (drawn differently from `idle`, see [docs/menubar-app.md](docs/menubar-app.md)).
+- No matching session: `idle` (drawn the same as an idle session, see [docs/menubar-app.md](docs/menubar-app.md)).
 - Otherwise, the most urgent state among its sessions: `waiting` > `done` > `working` > `idle`.
 - A `done` session counts as `idle` once its result was seen: the window has the focus (`focused`), or had it after the turn ended (`lastFocusedAt` ≥ the session's `updatedAt`). Clicking the light focuses the window, so it marks the result as seen.
 

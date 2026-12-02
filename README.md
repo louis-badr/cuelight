@@ -8,9 +8,9 @@ A colored light in the macOS menu bar for each VS Code window, showing what Clau
 
 Each light shows the most urgent agent state in its project:
 
-![Light states: no agent, idle, working, done, needs you](assets/states.png)
+![Light states: idle, working, done, needs you](assets/states.png)
 
-Click a light to bring its VS Code window to the front and fill the screen. Right-click for the palette, a sound when an agent is done (each project has its own chime) and Quit.
+Click a light to bring its VS Code window to the front and fill the screen. Right-click for the palette, pinned projects (pin any project from its light, then open it from any light's menu in one click, even when its window is closed), a sound when an agent is done (each project has its own chime) and Quit.
 
 ## Supported agents
 
