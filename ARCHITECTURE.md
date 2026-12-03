@@ -6,7 +6,7 @@
  VS Code (one window per project)        Claude Code / Codex / Antigravity
  ┌───────────────────────────┐           ┌───────────────────────────┐
  │ Cuelight extension        │           │ hooks → Cuelight hook     │
- │  - color = hash(name)     │           └─────────────┬─────────────┘
+ │  - color (see below)      │           └─────────────┬─────────────┘
  │  - tints the title bar    │                         │
  │  - declares the window    │                         │
  └─────────────┬─────────────┘                         │
@@ -17,13 +17,13 @@
                                        │ read on change
                                        ▼
                              Swift menu bar app
-                  one light per open VS Code window, color = hash(name)
+                  one light per open VS Code window, same color
                   click → window to the front, filling the screen
 ```
 
 Principles:
-- **The color is never passed around.** The extension and the app each compute it from the project name with the same algorithm ([docs/color.md](docs/color.md)), so a project always has the same color.
-- **Each producer writes only its own files**, and only the app reads all of them.
+- **The color is never passed around.** The extension and the app each compute it with the same algorithm ([docs/color.md](docs/color.md)), from the project name and the list of open windows in `windows/`. A project keeps the color its name gives it, unless an open project already has that color: then it gets a free one, so two open windows never share a color (up to 10 open windows).
+- **Each producer writes only its own files.** The app reads all of them; the extension also reads `windows/` (to assign colors), `settings.json` and `colors.json`.
 - The extension just says "this window is open on this folder". The app can't reliably list VS Code windows itself: the macOS Accessibility API doesn't always see windows on other Spaces, and matching a window title to a folder is fragile.
 
 ## The state folder `~/.cuelight/`
@@ -68,6 +68,7 @@ One file per VS Code window open on a folder. No color in it.
 - `focused`: the window has the focus right now.
 - `lastFocusedAt`: the last moment the window had the focus (updated when it gains and when it loses the focus). Missing if it never had it. Used to tell whether a `done` result was seen.
 - Created when the window opens, rewritten on every focus change, deleted when it closes.
+- Read by the app, and by every extension to assign colors (only windows whose `pid` is alive count, `openedAt` sets the order).
 
 ### `sessions/<agent>-<session-id>.json`
 
@@ -92,7 +93,7 @@ One file per Claude Code, Codex, or Antigravity session, written by the hook (th
 
 ### `colors.json` (optional)
 
-Forces a project's color when two projects land on the same one. Read by the extension **and** the app.
+Forces a project's color (rarely needed: open windows already get different colors). Read by the extension **and** the app. If it is one of the palette's colors, no other open window gets it.
 
 ```json
 { "my-app": "#F2A6A0" }

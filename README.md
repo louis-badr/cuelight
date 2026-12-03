@@ -61,7 +61,7 @@ This removes the hooks from `~/.claude/settings.json`, `~/.codex/hooks.json`, an
 ## Good to know
 
 - **Title bar colors** are written to each project's `.vscode/settings.json`. Add `.vscode/` to your global gitignore if you don't want them in your repositories.
-- **Two projects with the same color:** force one in `~/.cuelight/colors.json`, then reload the VS Code window:
+- **Colors:** each project has the color its name gives it, but two open windows never share one: a project whose color is already taken by an open window gets another one while it is open. To force a project's color, add it to `~/.cuelight/colors.json`, then reload the VS Code window:
   ```json
   { "my-project": "#F2A6A0" }
   ```

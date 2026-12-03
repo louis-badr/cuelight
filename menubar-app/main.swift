@@ -7,8 +7,8 @@ import CryptoKit
 
 // Must stay identical to PALETTES in vscode-extension/extension.js (see docs/color.md).
 let palettes: [(id: String, label: String, colors: [String])] = [
-    ("vivid", "Vivid", ["#F72585", "#7209B7", "#3A0CA3", "#4361EE", "#4CC9F0"]),
-    ("pastel", "Pastel", ["#CDB4DB", "#FFC8DD", "#FFAFCC", "#BDE0FE", "#A2D2FF"]),
+    ("vivid", "Vivid", ["#F72585", "#B5179E", "#7209B7", "#560BAD", "#480CA8", "#3A0CA3", "#3F37C9", "#4361EE", "#4895EF", "#4CC9F0"]),
+    ("pastel", "Pastel", ["#FFADAD", "#FFD6A5", "#FDFFB6", "#CAFFBF", "#9BF6FF", "#A0C4FF", "#BDB2FF", "#FFC6FF", "#CDB4DB", "#B5E48C"]),
 ]
 let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory())
 let stateDir = home.appendingPathComponent(".cuelight")
@@ -369,7 +369,7 @@ func openWindows() -> [ProjectWindow] {
                                     focused: json["focused"] as? Bool ?? false,
                                     lastFocusedAt: (json["lastFocusedAt"] as? String).flatMap(isoFormatter.date(from:))))
     }
-    return result.sorted { $0.openedAt < $1.openedAt }
+    return result.sorted { ($0.openedAt, $0.id) < ($1.openedAt, $1.id) }
 }
 
 /// Most urgent agent state per window id. A session belongs to the window whose path is its cwd's longest prefix.
@@ -455,14 +455,51 @@ func windowID(_ path: String) -> String {
 /// Chime when an agent finishes (settings.json "sound"), off by default.
 func soundEnabled() -> Bool { readJSON(settingsFile)?["sound"] as? Bool ?? false }
 
-func colorFor(_ name: String) -> NSColor {
-    if let overrides = readJSON(stateDir.appendingPathComponent("colors.json")), let hex = overrides[name] as? String {
-        return colorFromHex(hex)
-    }
-    let colors = palettes.first { $0.id == currentPalette() }!.colors
+func paletteColors() -> [String] { palettes.first { $0.id == currentPalette() }!.colors }
+
+/// Index the project's name gives in a palette of `size` colors.
+func preferredIndex(_ name: String, size: Int) -> Int {
     let hash = Array(SHA256.hash(data: Data(name.utf8)))
     let n = UInt32(hash[0]) << 24 | UInt32(hash[1]) << 16 | UInt32(hash[2]) << 8 | UInt32(hash[3])
-    return colorFromHex(colors[Int(n % UInt32(colors.count))])
+    return Int(n % UInt32(size))
+}
+
+/// Color of a project that isn't open (pinned): its forced color, or the one its name gives.
+func colorFor(_ name: String) -> NSColor {
+    if let hex = readJSON(stateDir.appendingPathComponent("colors.json"))?[name] as? String { return colorFromHex(hex) }
+    let colors = paletteColors()
+    return colorFromHex(colors[preferredIndex(name, size: colors.count)])
+}
+
+/// The free index farthest from the taken ones (ties: the lowest), or `preferred` if it is free or none is.
+func pickIndex(_ preferred: Int, taken: Set<Int>, size: Int) -> Int {
+    if !taken.contains(preferred) { return preferred }
+    var best = preferred, bestDistance = 0
+    for i in 0..<size where !taken.contains(i) {
+        let distance = taken.map { abs(i - $0) }.min()!
+        if distance > bestDistance { best = i; bestDistance = distance }
+    }
+    return best
+}
+
+/// Color of every open window, by window id, so that no two share one. `windows` is sorted by (openedAt, id).
+/// Must stay identical to assignColors in vscode-extension/extension.js (see "Assignment" in docs/color.md).
+func assignColors(_ windows: [ProjectWindow]) -> [String: NSColor] {
+    let overrides = readJSON(stateDir.appendingPathComponent("colors.json")) ?? [:]
+    let palette = paletteColors()
+    var hexes: [String: String] = [:]
+    var taken = Set<Int>()
+    for w in windows {
+        guard let forced = overrides[w.name] as? String else { continue }
+        hexes[w.id] = forced
+        if let i = palette.firstIndex(where: { $0.uppercased() == forced.uppercased() }) { taken.insert(i) }
+    }
+    for w in windows where hexes[w.id] == nil {
+        let i = pickIndex(preferredIndex(w.name, size: palette.count), taken: taken, size: palette.count)
+        taken.insert(i)
+        hexes[w.id] = palette[i]
+    }
+    return hexes.mapValues(colorFromHex)
 }
 
 // MARK: - Sound
@@ -630,7 +667,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var windows: [String: ProjectWindow] = [:]
     var pendingMaximize: (id: String, at: Date)?   // pinned project opened from the menu, maximized once its window shows up
     var states: [String: AgentState] = [:]
-    var colors: [String: NSColor] = [:]        // by window name; cleared when colors.json or settings.json change
+    var colors: [String: NSColor] = [:]        // by window id, recomputed on every refresh
     var images: [String: NSImage] = [:]        // cache: "<color>-<state>"
     var shown: [String: String] = [:]          // image key currently on each item
     var spinners: [String: (layer: CAShapeLayer, key: String)] = [:]
@@ -652,7 +689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for sub in ["windows", "sessions"] {
             try? FileManager.default.createDirectory(at: stateDir.appendingPathComponent(sub), withIntermediateDirectories: true)
         }
-        watch(stateDir) { [weak self] in self?.colors = [:] }   // colors.json, settings.json (atomic writes = renames)
+        watch(stateDir)   // colors.json, settings.json (atomic writes = renames)
         watch(stateDir.appendingPathComponent("windows"))
         watch(stateDir.appendingPathComponent("sessions"))
 
@@ -693,13 +730,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Calls `refresh` when entries in `dir` are added, removed or renamed. Bursts of changes become one refresh.
-    func watch(_ dir: URL, before: (() -> Void)? = nil) {
+    func watch(_ dir: URL) {
         let fd = open(dir.path, O_EVTONLY)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
         source.setEventHandler { [weak self] in
             guard let self else { return }
-            before?()
             if self.refreshPending { return }
             self.refreshPending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -726,7 +762,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        for w in open where colors[w.name] == nil { colors[w.name] = colorFor(w.name) }
+        colors = assignColors(open)
         let ids = Set(open.map(\.id))
         for (id, item) in items where !ids.contains(id) {
             NSStatusBar.system.removeStatusItem(item)
@@ -774,7 +810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for (id, item) in items {
             guard let w = windows[id], let button = item.button else { continue }
             let state = states[id] ?? AgentState.idle
-            let color = colors[w.name] ?? colorFor(w.name)
+            let color = colors[id] ?? colorFor(w.name)
             let key = "\(color.description)-\(state.rawValue)"
             if shown[id] != key {
                 if images[key] == nil { images[key] = circleImage(color: color, state: state) }
@@ -839,7 +875,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let open = menu.addItem(withTitle: pin.name, action: #selector(openPinned(_:)), keyEquivalent: "")
             open.target = self
             open.representedObject = pin.path
-            open.image = menuDot(colors[pin.name] ?? colorFor(pin.name))
+            open.image = menuDot(colors[windowID(pin.path)] ?? colorFor(pin.name))
             open.indentationLevel = 1
             let unpin = menu.addItem(withTitle: "Unpin \(pin.name)", action: #selector(unpin(_:)), keyEquivalent: "")
             unpin.target = self
@@ -883,7 +919,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func choosePalette(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         setSetting("palette", id)
-        colors = [:]
         refresh()
     }
 
