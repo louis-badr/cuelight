@@ -547,7 +547,7 @@ func chimeSound(for name: String) -> NSSound? {
 // macOS adds its own spacing between items.
 let itemWidth: CGFloat = 16
 
-let circleDiameter: CGFloat = 16
+let circleDiameter: CGFloat = 14   // like a 16 pt ring with a 2 pt stroke: a filled disc looks bigger
 
 /// Every state is drawn in the full project color (no transparency: a pale light is hard to see and dulls the color).
 func circleImage(color: NSColor, state: AgentState) -> NSImage {
