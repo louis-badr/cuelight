@@ -40,7 +40,8 @@ The installed command includes a shell fallback so Antigravity still receives va
 ## Known limitations
 
 - **`waiting` coverage**: Antigravity does not expose a generic `PermissionRequest` or `Notification` hook when its permission policy pauses to ask for command or edit approval. Only explicit `ask_question` and `ask_permission` tool calls transition the light to `waiting`.
-- **No `SessionEnd` and no PID**: Antigravity does not expose a host PID or emit `SessionEnd` when the side panel closes. Once a `done` turn is seen (window focused), the light returns to `idle`, and stale session files are removed after 24 hours.
+- **No `SessionEnd` and no PID**: Antigravity does not expose a host PID or emit `SessionEnd` when the side panel closes. Once a `done` turn is seen (window focused), the light returns to `idle`, and session files are removed after 24 hours without an event.
+- **Outside VS Code**: the hook records its first ancestor process that isn't a shell as the PID. Checked with `agy -p`, where it is the `agy` process. `agy` can also attach to a shared server; its hooks may then report the server's PID and app instead (not checked).
 - **Subagents**: Subagent conversations share the workspace and emit `Stop` independently.
 
 ## Installation and removal

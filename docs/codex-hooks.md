@@ -25,7 +25,7 @@ The installed command is synchronous and intentionally tiny:
 ~/.cuelight/bin/cuelight hook codex 2>/dev/null || true
 ```
 
-It produces no stdout, always exits successfully, and writes state atomically. Codex does not expose the host process ID in hook input, so normal cleanup relies on `SessionEnd`. The app also drops a PID-less state file after 24 hours to recover from a crashed client.
+It produces no stdout, always exits successfully, and writes state atomically. Codex does not expose the host process ID in hook input. Outside VS Code, the hook records its first ancestor process that isn't a shell, which the light needs (see [ARCHITECTURE.md](../ARCHITECTURE.md)) (checked with `codex exec`). Codex also runs internal sessions in `~/.codex/memories`, with the same hooks: the app gives them no light. In VS Code, cleanup relies on `SessionEnd`. In both cases, the app drops the state file after 24 hours without an event.
 
 ## Installation and removal
 

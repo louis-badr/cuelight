@@ -48,4 +48,4 @@ mv "$src/dist/Cuelight.app" "$app"
 open "$app"
 
 echo "Cuelight is installed and running."
-echo "Quit and reopen VS Code to load the extension. From then on, VS Code starts Cuelight by itself."
+echo "Quit and reopen VS Code to load the extension. From then on, VS Code or an agent session starts Cuelight by itself."

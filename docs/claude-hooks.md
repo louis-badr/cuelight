@@ -10,6 +10,8 @@ Claude Code runs a command at certain moments and passes it a JSON object on std
 
 Claude Code also exports its process ID to hooks in the **`CLAUDE_PID`** environment variable (undocumented, but checked in practice: it is the `claude` process). The hook writes it to the session file (`pid` field), and the app checks that it is alive: a session whose process is gone is ignored. This is more reliable than a timeout.
 
+Two more variables tell where the session runs: **`CLAUDE_PROJECT_DIR`** (documented: the folder the session started in, while `cwd` follows Claude's `cd` commands) goes to `root`, and **`__CFBundleIdentifier`** (set by macOS for an app and inherited by its children; checked in Terminal, VS Code and the Claude app) goes to `app`. On `SessionStart` outside VS Code, the hook also starts the app, without waiting for it.
+
 | Event | New state |
 |---|---|
 | `SessionStart` | `idle` |
@@ -26,7 +28,7 @@ Claude Code also exports its process ID to hooks in the **`CLAUDE_PID`** environ
 
 The hooks are **not** declared `"async": true`: in the background, two close events (`PreToolUse` then `PermissionRequest`) could be written out of order. The hook takes a few milliseconds, which is negligible. Note that `SessionEnd` has only 1.5 s for all its hooks.
 
-Implementation: **the app's binary itself**, run in hook mode (`Cuelight hook claude`, `runHook` in `menubar-app/main.swift`). It parses the JSON with `JSONSerialization` and copies the event into the `event` field. For `Notification`, it simply looks for `idle_prompt` in the raw text, so it doesn't depend on the exact name of the type field. It exits before starting AppKit: about 4 ms per call.
+Implementation: **the app's binary itself**, run in hook mode (`Cuelight hook claude`, `runHook` in `menubar-app/main.swift`). It parses the JSON with `JSONSerialization` and copies the event's `session_id`, `cwd` and `hook_event_name` into the `event` field. For `Notification`, it simply looks for `idle_prompt` in the raw text, so it doesn't depend on the exact name of the type field. It exits before starting AppKit: about 4 ms per call.
 
 Command registered in `settings.json` for each event:
 

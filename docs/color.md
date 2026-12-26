@@ -41,6 +41,8 @@ Title bar text: dark `#1D1D22` when the color's relative luminance (WCAG) is abo
 
 ### Assignment over the open windows
 
+This part covers VS Code windows. The app then gives the lights outside VS Code (see ARCHITECTURE.md) a color with steps 3 and 4, in order of appearance, among the indices still free. The extension doesn't know those lights and doesn't need to: they never change a window's color, but a window that opens can change theirs.
+
 The extension and the app compute the same assignment, each on its own, from the same files:
 
 1. **Open windows** = the files in `~/.cuelight/windows/` that have a string `path` and `name`, minus those whose `pid` is dead (`kill(pid, 0)` fails with anything but `EPERM`; a missing `pid` counts as alive).
@@ -82,4 +84,4 @@ If `api-server` closes, `dotfiles` goes back to 5.
 
 ## Collisions
 
-Two open windows share a color only when more than 10 are open, or when `colors.json` forces the same color on two of them.
+Two open windows share a color only when more than 10 are open, or when `colors.json` forces the same color on two of them. A light outside VS Code can also match a window's color when `colors.json` forces its color, since windows are assigned first.

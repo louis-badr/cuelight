@@ -2,7 +2,7 @@
 
 # Cuelight
 
-A colored light in the macOS menu bar for each VS Code window, showing what Claude Code, Codex, or Antigravity is doing in that project. The same color tints the window's title bar, so you can tell at a glance which project needs you.
+A colored light in the macOS menu bar for each VS Code window, showing what Claude Code, Codex, or Antigravity is doing in that project. The same color tints the window's title bar, so you can tell at a glance which project needs you. Agents running in a terminal or in the Claude app get a light too.
 
 ![Three VS Code windows with tinted title bars, and their lights in the menu bar](assets/overview.png)
 
@@ -12,10 +12,20 @@ Each light shows the most urgent agent state in its project:
 
 Click a light to bring its VS Code window to the front and fill the screen. Right-click for the palette, pinned projects (pin any project from its light, then open it from any light's menu in one click, even when its window is closed), a sound when an agent is done (each project has its own chime) and Quit.
 
+## Outside VS Code
+
+An agent working in a project that isn't open in VS Code gets a light for its project and app: any terminal (Terminal, iTerm2, Ghostty, Warp…), or the Claude app for its local Code sessions. Clicking it brings that app to the front.
+
+- The title bar is only tinted in VS Code.
+- The click opens the app, not the exact tab or conversation. A result counts as seen as soon as its app is in front, even if another tab is showing.
+- The light goes away when the session ends, or after an hour with nothing new.
+- Agents run in a temporary folder or over SSH get no light.
+- In tmux, the light belongs to the terminal that started the tmux server, so the click may open another terminal than the one you are using. If the server was started from VS Code's terminal, there is no light.
+
 ## Supported agents
 
 - **Codex:** the VS Code extension and Codex CLI, through the shared lifecycle hooks in `~/.codex/hooks.json`.
-- **Claude Code:** the VS Code extension and CLI, through hooks in `~/.claude/settings.json`.
+- **Claude Code:** the VS Code extension, CLI, and local Code sessions of the Claude app, through hooks in `~/.claude/settings.json`.
 - **Antigravity:** the VS Code extension, CLI, Antigravity IDE, and Antigravity App, through the shared lifecycle hooks in `~/.gemini/config/hooks.json`.
 
 If multiple agents have sessions in the same project, Cuelight displays the most urgent state: needs you, done, working, then idle.
@@ -23,8 +33,8 @@ If multiple agents have sessions in the same project, Cuelight displays the most
 ## Requirements
 
 - macOS 13 or later
-- VS Code, with the `code` command available
-- Claude Code, Codex, and/or Google Antigravity for VS Code
+- Claude Code, Codex, and/or Google Antigravity
+- VS Code, for the tinted title bars (optional if you only use terminals or the Claude app)
 - Apple's command line tools (`xcode-select --install`)
 
 ## Install
@@ -46,7 +56,7 @@ Then:
 2. Quit and reopen VS Code.
 3. If you use Codex, review and trust the Cuelight hooks when Codex prompts you. You can also open the hook review with `/hooks`. Codex intentionally does not run newly installed hooks until you approve them.
 
-From then on, opening VS Code starts Cuelight.
+From then on, opening VS Code or starting an agent in a terminal or the Claude app starts Cuelight.
 
 If you use Peacock or a similar extension that colors the title bar, disable it. Both would write to the same settings.
 

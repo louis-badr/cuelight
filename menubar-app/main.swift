@@ -1,5 +1,6 @@
 // Cuelight menu bar app.
-// One colored circle per open VS Code window, showing Claude Code, Codex, or Antigravity's state there.
+// One colored circle per open VS Code window, and per project with agents running in another app (a terminal,
+// the Claude app…), showing Claude Code, Codex, or Antigravity's state there.
 // The same binary is also the agent hook (`Cuelight hook <agent>`), and installs itself on launch
 // (hooks in ~/.claude/settings.json, ~/.codex/hooks.json, and ~/.gemini/config/hooks.json, VS Code extension). Build: ./build.sh
 import AppKit
@@ -20,16 +21,65 @@ let isoFormatter: ISO8601DateFormatter = {
     return f
 }()
 
+let bundleID = "com.louisbadr.cuelight"
+
+func isVSCode(_ app: String) -> Bool { app.hasPrefix("com.microsoft.VSCode") }
+
+/// Scripts run agents in temporary folders: those sessions get no light.
+func isTemporary(_ path: String) -> Bool {
+    ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"].contains { path == $0 || path.hasPrefix($0 + "/") }
+}
+
 // MARK: - Hook mode: called by Claude Code or Codex with the event JSON on stdin
 
-/// Writes ~/.cuelight/sessions/<agent>-<session_id>.json. Never prints, always exits 0.
+/// Writes ~/.cuelight/sessions/<agent>-<session>.json (format in ARCHITECTURE.md). Only what the app reads:
+/// events can carry large tool outputs.
+func writeSession(agent: String, session: String, state: String, cwd: String, eventName: String) {
+    let env = ProcessInfo.processInfo.environment
+    let app = env["__CFBundleIdentifier"] ?? ""
+    let outside = !app.isEmpty && !isVSCode(app)
+    let root = (agent == "claude" ? env["CLAUDE_PROJECT_DIR"] : nil) ?? cwd
+    let pid = agent == "claude" ? env["CLAUDE_PID"] ?? "" : outside ? agentPID() : ""
+    let record: [String: Any] = ["agent": agent, "state": state, "updatedAt": isoFormatter.string(from: Date()),
+                                 "pid": pid, "app": app, "root": root,
+                                 "event": ["session_id": session, "cwd": cwd, "hook_event_name": eventName]]
+    let dir = stateDir.appendingPathComponent("sessions")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    if let data = try? JSONSerialization.data(withJSONObject: record) {
+        try? data.write(to: dir.appendingPathComponent("\(agent)-\(session).json"), options: .atomic)
+    }
+    // Outside VS Code there is no extension to start the app. Does nothing if it is already running.
+    if eventName == "SessionStart", outside, !isTemporary(root) {
+        let open = Process()
+        open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        open.arguments = ["-g", "-b", bundleID]
+        open.standardInput = FileHandle.nullDevice
+        open.standardOutput = FileHandle.nullDevice
+        open.standardError = FileHandle.nullDevice
+        try? open.run()
+    }
+}
+
+/// The process that ran the hook: the first ancestor that isn't a shell. Empty if there is none.
+func agentPID() -> String {
+    var pid = getppid()
+    while pid > 1 {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return "" }
+        let name = withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        if !["sh", "bash", "zsh", "dash", "fish"].contains(name) { return String(pid) }
+        pid = info.kp_eproc.e_ppid
+    }
+    return ""
+}
+
+/// Handles a Claude Code or Codex event. Never prints, always exits 0.
 func runHook(agent: String) -> Never {
     let input = FileHandle.standardInput.readDataToEndOfFile()
     guard let event = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any],
           let session = event["session_id"] as? String, !session.isEmpty, !session.contains("/") else { exit(0) }
-    let dir = stateDir.appendingPathComponent("sessions")
-    let file = dir.appendingPathComponent("\(agent)-\(session).json")
-
     let state: String
     switch event["hook_event_name"] as? String {
     case "SessionStart": state = "idle"
@@ -42,15 +92,14 @@ func runHook(agent: String) -> Never {
         // so we don't depend on the exact name of the type field.
         if String(decoding: input, as: UTF8.self).contains("idle_prompt") { exit(0) }
         state = "waiting"
-    case "SessionEnd": try? FileManager.default.removeItem(at: file); exit(0)
+    case "SessionEnd":
+        try? FileManager.default.removeItem(at: stateDir.appendingPathComponent("sessions/\(agent)-\(session).json"))
+        exit(0)
     default: exit(0)
     }
 
-    let record: [String: Any] = ["agent": agent, "state": state, "updatedAt": isoFormatter.string(from: Date()), "pid": agent == "claude" ? ProcessInfo.processInfo.environment["CLAUDE_PID"] ?? "" : "",
-                                 // Only what the app reads: PostToolUse events can carry large tool outputs.
-                                 "event": event.filter { ["session_id", "cwd", "hook_event_name"].contains($0.key) }]
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    if let data = try? JSONSerialization.data(withJSONObject: record) { try? data.write(to: file, options: .atomic) }
+    writeSession(agent: agent, session: session, state: state, cwd: event["cwd"] as? String ?? "",
+                 eventName: event["hook_event_name"] as? String ?? "")
     exit(0)
 }
 
@@ -61,7 +110,7 @@ func exitAntigravityHook(eventName: String?) -> Never {
     exit(0)
 }
 
-/// Writes ~/.cuelight/sessions/antigravity-<conversationId>.json, outputs JSON on stdout, and always exits 0.
+/// Handles an Antigravity event: outputs JSON on stdout, and always exits 0.
 func runAntigravityHook(eventArg: String?) -> Never {
     let input = FileHandle.standardInput.readDataToEndOfFile()
     guard let event = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] else {
@@ -92,17 +141,7 @@ func runAntigravityHook(eventArg: String?) -> Never {
     default: exitAntigravityHook(eventName: eventName)
     }
 
-    let dir = stateDir.appendingPathComponent("sessions")
-    let file = dir.appendingPathComponent("antigravity-\(session).json")
-    let record: [String: Any] = [
-        "agent": "antigravity",
-        "state": state,
-        "updatedAt": isoFormatter.string(from: Date()),
-        "pid": "",
-        "event": ["session_id": session, "cwd": cwd, "hook_event_name": eventName ?? ""],
-    ]
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    if let data = try? JSONSerialization.data(withJSONObject: record) { try? data.write(to: file, options: .atomic) }
+    writeSession(agent: "antigravity", session: session, state: state, cwd: cwd, eventName: eventName ?? "")
     exitAntigravityHook(eventName: eventName)
 }
 
@@ -117,7 +156,6 @@ if CommandLine.arguments.dropFirst().first == "hook" {
 
 // MARK: - Setup: run at every launch, does nothing when everything is already in place
 
-let bundleID = "com.louisbadr.cuelight"
 let hookLink = stateDir.appendingPathComponent("bin/cuelight")
 let hookMarker = ".cuelight/bin/cuelight hook"   // identifies our entries in both agents' config files
 let claudeHookEvents = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse",
@@ -330,9 +368,30 @@ enum AgentState: Int { case idle = 0, working, done, waiting   // higher = more 
     }
 }
 
+/// What a light stands for: an open VS Code window, or a project with agent sessions in another app.
 struct ProjectWindow {
     let id: String; let path: String; let name: String; let openedAt: String
-    let focused: Bool; let lastFocusedAt: Date?
+    var focused = false; var lastFocusedAt: Date?   // VS Code windows only
+    var app: String?                                // bundle identifier of the other app, nil for a VS Code window
+}
+
+/// The Claude app's own folder: its sessions without a project run in subfolders of it.
+let claudeAppFolder = home.appendingPathComponent("Library/Application Support/Claude").path
+
+struct AgentSession {
+    let file: String; let cwd: String; let root: String; let app: String; let hasPID: Bool
+    let state: AgentState; let updatedAt: Date
+
+    /// The project of this session's light when no VS Code window has it, nil if it gets none (see ARCHITECTURE.md).
+    var project: String? {
+        guard hasPID, !app.isEmpty, !isVSCode(app), !root.isEmpty, !isTemporary(root) else { return nil }
+        if root.hasPrefix(home.appendingPathComponent(".codex/").path) { return nil }   // Codex's internal sessions
+        if root.hasPrefix(claudeAppFolder + "/") { return claudeAppFolder }
+        if let worktree = root.range(of: "/.claude/worktrees/") { return String(root[..<worktree.lowerBound]) }
+        return root
+    }
+    /// Never the id of a VS Code window, which is only hexadecimal.
+    var lightID: String? { project.map { "app-" + windowID("\(app):\($0)") } }
 }
 
 // MARK: - Reading ~/.cuelight
@@ -372,40 +431,60 @@ func openWindows() -> [ProjectWindow] {
     return result.sorted { ($0.openedAt, $0.id) < ($1.openedAt, $1.id) }
 }
 
-/// Most urgent agent state per window id. A session belongs to the window whose path is its cwd's longest prefix.
-/// `unseenDone`: the turns that ended and weren't seen yet, "<session file>@<updatedAt>" → window id (for the sound).
-func statesByWindow(_ windows: [ProjectWindow]) -> (states: [String: AgentState], unseenDone: [String: String]) {
-    var states: [String: AgentState] = [:]
-    var unseenDone: [String: String] = [:]
+/// The agent sessions still alive. Deletes the files of the others.
+func openSessions() -> [AgentSession] {
+    var result: [AgentSession] = []
     for url in jsonFiles("sessions") {
         guard let json = readJSON(url),
               let event = json["event"] as? [String: Any],
               let cwd = event["cwd"] as? String else { continue }
-        if let pid = pidValue(json["pid"]), !isAlive(pid) { try? FileManager.default.removeItem(at: url); continue }
-        // Neither Codex nor Antigravity exposes a host PID to hooks (and Antigravity has no SessionEnd).
-        // This 24-hour fallback prevents a crashed or stale client from leaving a light behind forever.
-        if pidValue(json["pid"]) == nil,
-           let updatedAt = (json["updatedAt"] as? String).flatMap(isoFormatter.date(from:)),
-           Date().timeIntervalSince(updatedAt) > 24 * 60 * 60 {
-            try? FileManager.default.removeItem(at: url); continue
-        }
-        let owner = windows
-            .filter { cwd == $0.path || cwd.hasPrefix($0.path + "/") }
-            .max { $0.path.count < $1.path.count }
-        var state: AgentState
+        let pid = pidValue(json["pid"])
+        let updatedAt = (json["updatedAt"] as? String).flatMap(isoFormatter.date(from:))
+        // Codex and Antigravity may give no pid (and Antigravity has no SessionEnd): after 24 hours without
+        // an event, their sessions are considered gone, so that they don't leave a light behind forever.
+        let stale = (pid == nil || json["agent"] as? String != "claude")
+            && updatedAt.map { Date().timeIntervalSince($0) > 24 * 60 * 60 } ?? false
+        if stale || pid.map({ !isAlive($0) }) ?? false { try? FileManager.default.removeItem(at: url); continue }
+        let state: AgentState
         switch json["state"] as? String {
         case "working": state = .working
         case "waiting": state = .waiting
         case "done": state = .done
         default: state = .idle
         }
-        // A result counts as seen once its window had the focus after the turn ended.
-        if state == .done, let owner {
-            let doneAt = (json["updatedAt"] as? String).flatMap(isoFormatter.date(from:)) ?? .distantPast
-            if owner.focused || (owner.lastFocusedAt.map { $0 >= doneAt } ?? false) { state = .idle }
-            else { unseenDone["\(url.lastPathComponent)@\(json["updatedAt"] as? String ?? "")"] = owner.id }
+        result.append(AgentSession(file: url.lastPathComponent, cwd: cwd, root: json["root"] as? String ?? cwd,
+                                   app: json["app"] as? String ?? "", hasPID: pid != nil,
+                                   state: state, updatedAt: updatedAt ?? .distantPast))
+    }
+    return result
+}
+
+/// The VS Code window a session belongs to: the one whose path is the longest prefix of its cwd, or else of its root.
+func vscodeWindow(of session: AgentSession, in windows: [ProjectWindow]) -> ProjectWindow? {
+    for folder in [session.cwd, session.root] {
+        let owner = windows
+            .filter { $0.app == nil && (folder == $0.path || folder.hasPrefix($0.path + "/")) }
+            .max { $0.path.count < $1.path.count }
+        if let owner { return owner }
+    }
+    return nil
+}
+
+/// Most urgent agent state per light id. `seenInApp`: was the session's app in front since the turn ended?
+/// `unseenDone`: the turns that ended and weren't seen yet, "<session file>@<updatedAt>" → light id (for the sound).
+func statesByWindow(_ windows: [ProjectWindow], _ sessions: [AgentSession],
+                    seenInApp: (AgentSession) -> Bool) -> (states: [String: AgentState], unseenDone: [String: String]) {
+    var states: [String: AgentState] = [:]
+    var unseenDone: [String: String] = [:]
+    for session in sessions {
+        guard let owner = vscodeWindow(of: session, in: windows) ?? windows.first(where: { $0.id == session.lightID }) else { continue }
+        var state = session.state
+        // A result counts as seen once its window or its app had the focus after the turn ended.
+        if state == .done {
+            if owner.focused || (owner.lastFocusedAt.map { $0 >= session.updatedAt } ?? false) || seenInApp(session) { state = .idle }
+            else { unseenDone["\(session.file)@\(isoFormatter.string(from: session.updatedAt))"] = owner.id }
         }
-        if let owner, state.rawValue > (states[owner.id]?.rawValue ?? 0) { states[owner.id] = state }
+        if state.rawValue > (states[owner.id]?.rawValue ?? 0) { states[owner.id] = state }
     }
     return (states, unseenDone)
 }
@@ -482,22 +561,25 @@ func pickIndex(_ preferred: Int, taken: Set<Int>, size: Int) -> Int {
     return best
 }
 
-/// Color of every open window, by window id, so that no two share one. `windows` is sorted by (openedAt, id).
-/// Must stay identical to assignColors in vscode-extension/extension.js (see "Assignment" in docs/color.md).
+/// Color of every light, by id, so that no two share one. `windows` is sorted by (openedAt, id).
+/// VS Code windows come first, without looking at the other lights: that part must stay identical to assignColors
+/// in vscode-extension/extension.js, which only knows them (see "Assignment" in docs/color.md).
 func assignColors(_ windows: [ProjectWindow]) -> [String: NSColor] {
     let overrides = readJSON(stateDir.appendingPathComponent("colors.json")) ?? [:]
     let palette = paletteColors()
     var hexes: [String: String] = [:]
     var taken = Set<Int>()
-    for w in windows {
-        guard let forced = overrides[w.name] as? String else { continue }
-        hexes[w.id] = forced
-        if let i = palette.firstIndex(where: { $0.uppercased() == forced.uppercased() }) { taken.insert(i) }
-    }
-    for w in windows where hexes[w.id] == nil {
-        let i = pickIndex(preferredIndex(w.name, size: palette.count), taken: taken, size: palette.count)
-        taken.insert(i)
-        hexes[w.id] = palette[i]
+    for group in [windows.filter { $0.app == nil }, windows.filter { $0.app != nil }] {
+        for w in group {
+            guard let forced = overrides[w.name] as? String else { continue }
+            hexes[w.id] = forced
+            if let i = palette.firstIndex(where: { $0.uppercased() == forced.uppercased() }) { taken.insert(i) }
+        }
+        for w in group where hexes[w.id] == nil {
+            let i = pickIndex(preferredIndex(w.name, size: palette.count), taken: taken, size: palette.count)
+            taken.insert(i)
+            hexes[w.id] = palette[i]
+        }
     }
     return hexes.mapValues(colorFromHex)
 }
@@ -629,6 +711,20 @@ func openInVSCode(_ path: String) {
     try? open.run()
 }
 
+/// Brings an app to the front, with the windows it already has.
+func activateApp(_ app: String) {
+    let open = Process()
+    open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    open.arguments = ["-b", app]
+    try? open.run()
+}
+
+/// Name of an app, for the tooltip and the menu.
+func appName(_ app: String) -> String {
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) else { return app }
+    return url.deletingPathExtension().lastPathComponent
+}
+
 func focusAndMaximize(_ window: ProjectWindow) {
     openInVSCode(window.path)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { maximizeFocusedVSCodeWindow() }
@@ -677,6 +773,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var regrouped = false                      // lights re-created, not seen side by side since
     var unseenDone: Set<String>?               // turns ended and not seen at the last refresh (nil before the first)
     var sounds: [String: NSSound] = [:]        // by window name, kept alive so they play to the end
+    var appLightsSince: [String: String] = [:] // light id → when it appeared, for the lights outside VS Code
+    var frontApp: String?                      // bundle identifier of the frontmost app
+    var lastInFront: [String: Date] = [:]      // when each app stopped being the frontmost one
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         DispatchQueue.global().async { setUp() }
@@ -692,6 +791,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watch(stateDir)   // colors.json, settings.json (atomic writes = renames)
         watch(stateDir.appendingPathComponent("windows"))
         watch(stateDir.appendingPathComponent("sessions"))
+
+        // The frontmost app tells whether a result outside VS Code was seen.
+        frontApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self else { return }
+            if let previous = self.frontApp { self.lastInFront[previous] = Date() }
+            self.frontApp = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+            self.refresh()
+        }
 
         refresh()
         // Slow fallback: notices dead processes (VS Code or an agent that crashed) and missed events.
@@ -748,9 +856,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watchers.append(source)
     }
 
+    func seenInApp(_ session: AgentSession) -> Bool {
+        if session.app.isEmpty || isVSCode(session.app) { return false }   // the extension knows better: which window
+        return frontApp == session.app || (lastInFront[session.app].map { $0 >= session.updatedAt } ?? false)
+    }
+
+    /// One light per project and app for the sessions that no VS Code window has, by order of appearance.
+    /// Without the projects where nothing happened for an hour: the Claude app keeps old sessions running.
+    func appLights(_ sessions: [AgentSession], besides windows: [ProjectWindow]) -> [ProjectWindow] {
+        var lights: [String: ProjectWindow] = [:]
+        for session in sessions {
+            guard let id = session.lightID, let project = session.project, lights[id] == nil,
+                  vscodeWindow(of: session, in: windows) == nil else { continue }
+            let idle = session.state == .idle || (session.state == .done && seenInApp(session))
+            if idle && Date().timeIntervalSince(session.updatedAt) > 60 * 60 { continue }
+            lights[id] = ProjectWindow(id: id, path: project, name: (project as NSString).lastPathComponent,
+                                       openedAt: appLightsSince[id] ?? isoFormatter.string(from: Date()), app: session.app)
+        }
+        appLightsSince = lights.mapValues(\.openedAt)
+        return lights.values.sorted { ($0.openedAt, $0.id) < ($1.openedAt, $1.id) }
+    }
+
     func refresh() {
-        let open = openWindows()
-        let result = statesByWindow(open)
+        let sessions = openSessions()
+        var open = openWindows()
+        open += appLights(sessions, besides: open)
+        let result = statesByWindow(open, sessions, seenInApp: seenInApp)
         states = result.states
         chimeForNewResults(result.unseenDone, names: Dictionary(open.map { ($0.id, $0.name) }) { a, _ in a })
 
@@ -829,16 +960,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            let tip = "\(w.name) · \(state.label)"
+            let tip = title(w)
             if button.toolTip != tip { button.toolTip = tip }
         }
+    }
+
+    /// "my-app · Agent done", with the app's name outside VS Code: a project can have a light for each app.
+    func title(_ w: ProjectWindow) -> String {
+        let app = w.path == claudeAppFolder ? nil : w.app.map(appName)
+        return [w.name, app, (states[w.id] ?? .idle).label].compactMap { $0 }.joined(separator: " · ")
     }
 
     @objc func clicked(_ sender: NSStatusBarButton) {
         guard let id = sender.identifier?.rawValue, let w = windows[id] else { return }
         if NSApp.currentEvent?.type == .rightMouseUp {
             let menu = NSMenu()
-            menu.addItem(withTitle: "\(w.name)  ·  \((states[id] ?? AgentState.idle).label)", action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: title(w), action: nil, keyEquivalent: "")
             menu.addItem(.separator())
             addPinnedProjects(to: menu)
             let paletteMenu = NSMenu()
@@ -849,10 +986,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 entry.state = p.id == currentPalette() ? .on : .off
             }
             menu.addItem(withTitle: "Palette", action: nil, keyEquivalent: "").submenu = paletteMenu
-            let pin = menu.addItem(withTitle: "Pin \(w.name)", action: #selector(togglePin(_:)), keyEquivalent: "")
-            pin.target = self
-            pin.representedObject = id
-            pin.state = pinnedProjects().contains { $0.path == w.path } ? .on : .off
+            if w.path != claudeAppFolder {   // not a project
+                let pin = menu.addItem(withTitle: "Pin \(w.name)", action: #selector(togglePin(_:)), keyEquivalent: "")
+                pin.target = self
+                pin.representedObject = id
+                pin.state = pinnedProjects().contains { $0.path == w.path } ? .on : .off
+            }
             let sound = menu.addItem(withTitle: "Sound When Done", action: #selector(toggleSound(_:)), keyEquivalent: "")
             sound.target = self
             sound.representedObject = w.name
@@ -860,6 +999,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(.separator())
             menu.addItem(withTitle: "Quit Cuelight", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+        } else if let app = w.app {
+            activateApp(app)
         } else {
             focusAndMaximize(w)
         }
