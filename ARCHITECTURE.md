@@ -91,7 +91,7 @@ One file per Claude Code, Codex, or Antigravity session, written by the hook (th
 - `updatedAt`: when the hook wrote this `state`.
 - `agent`: `claude`, `codex`, or `antigravity`.
 - `pid`: the Claude Code process, from `CLAUDE_PID`. Codex and Antigravity don't expose theirs: outside VS Code, the hook records its first ancestor process that isn't a shell; inside VS Code, an empty string. Whatever their `pid`, their sessions are dropped after 24 hours without an event (Antigravity has no `SessionEnd`).
-- `app`: bundle identifier of the app the agent runs in (a terminal, the Claude app, VS Code…), from the `__CFBundleIdentifier` variable that macOS sets for an app and its children inherit. Empty if unknown (SSH, for instance).
+- `app`: bundle identifier of the app the agent runs in (a terminal, the Claude app, VS Code…), from the `__CFBundleIdentifier` variable that macOS sets for an app and its children inherit, or else from the app found among the hook's parent processes. Empty if unknown (SSH, for instance).
 - `root`: the folder the session started in: `CLAUDE_PROJECT_DIR` for Claude Code (`event.cwd` follows its `cd` commands), otherwise the `cwd`.
 - `event`: the last event received, normalized to `session_id`, `cwd` and `hook_event_name` (the full event can carry large tool outputs). The app reads `cwd` from it.
 - Deleted when the session ends (`SessionEnd` hook, where supported).

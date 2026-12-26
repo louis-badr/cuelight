@@ -14,7 +14,7 @@ Click a light to bring its VS Code window to the front and fill the screen. Righ
 
 ## Outside VS Code
 
-An agent working in a project that isn't open in VS Code gets a light for its project and app: any terminal (Terminal, iTerm2, Ghostty, Warp…), or the Claude app for its local Code sessions. Clicking it brings that app to the front.
+An agent working in a project that isn't open in VS Code gets a light for its project and app: any terminal (Terminal, iTerm2, Ghostty, Warp…), the Claude app for its local Code sessions, the ChatGPT app for Codex, or the Antigravity app. Clicking it brings that app to the front.
 
 - The title bar is only tinted in VS Code.
 - The click opens the app, not the exact tab or conversation. A result counts as seen as soon as its app is in front, even if another tab is showing.
@@ -24,7 +24,7 @@ An agent working in a project that isn't open in VS Code gets a light for its pr
 
 ## Supported agents
 
-- **Codex:** the VS Code extension and Codex CLI, through the shared lifecycle hooks in `~/.codex/hooks.json`.
+- **Codex:** the VS Code extension, Codex CLI, and Codex in the ChatGPT app, through the shared lifecycle hooks in `~/.codex/hooks.json`.
 - **Claude Code:** the VS Code extension, CLI, and local Code sessions of the Claude app, through hooks in `~/.claude/settings.json`.
 - **Antigravity:** the VS Code extension, CLI, Antigravity IDE, and Antigravity App, through the shared lifecycle hooks in `~/.gemini/config/hooks.json`.
 

@@ -36,7 +36,7 @@ func isTemporary(_ path: String) -> Bool {
 /// events can carry large tool outputs.
 func writeSession(agent: String, session: String, state: String, cwd: String, eventName: String) {
     let env = ProcessInfo.processInfo.environment
-    let app = env["__CFBundleIdentifier"] ?? ""
+    let app = env["__CFBundleIdentifier"] ?? ancestorApp()
     let outside = !app.isEmpty && !isVSCode(app)
     let root = (agent == "claude" ? env["CLAUDE_PROJECT_DIR"] : nil) ?? cwd
     let pid = agent == "claude" ? env["CLAUDE_PID"] ?? "" : outside ? agentPID() : ""
@@ -60,17 +60,34 @@ func writeSession(agent: String, session: String, state: String, cwd: String, ev
     }
 }
 
-/// The process that ran the hook: the first ancestor that isn't a shell. Empty if there is none.
-func agentPID() -> String {
+/// The processes above the hook, closest first.
+func ancestors() -> [(pid: pid_t, name: String)] {
+    var result: [(pid: pid_t, name: String)] = []
     var pid = getppid()
     while pid > 1 {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return "" }
-        let name = withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        if !["sh", "bash", "zsh", "dash", "fish"].contains(name) { return String(pid) }
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { break }
+        result.append((pid, withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }))
         pid = info.kp_eproc.e_ppid
+    }
+    return result
+}
+
+/// The process that ran the hook: the first ancestor that isn't a shell. Empty if there is none.
+func agentPID() -> String {
+    ancestors().first { !["sh", "bash", "zsh", "dash", "fish"].contains($0.name) }.map { String($0.pid) } ?? ""
+}
+
+/// Bundle identifier of the app above the hook, for the agents that don't pass __CFBundleIdentifier on (the
+/// ChatGPT app): the outermost bundle of the topmost ancestor that is in one. Empty if there is none.
+func ancestorApp() -> String {
+    for process in ancestors().reversed() {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(process.pid, &buffer, UInt32(buffer.count)) > 0 else { continue }
+        let path = String(cString: buffer)
+        if let end = path.range(of: ".app/"), let id = Bundle(path: String(path[..<end.lowerBound]) + ".app")?.bundleIdentifier { return id }
     }
     return ""
 }
