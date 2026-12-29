@@ -154,7 +154,9 @@ func runAntigravityHook(eventArg: String?) -> Never {
     case "Stop":
         let fullyIdle = event["fullyIdle"] as? Bool ?? true
         let reason = event["terminationReason"] as? String ?? ""
-        state = (!fullyIdle && reason != "USER_CANCELED") ? "working" : "done"
+        // A subagent that finished is no result to look at: its main conversation goes on, and has its own Stop.
+        let isSubagent = (event["rootConversationId"] as? String).map { !$0.isEmpty && $0 != session } ?? false
+        state = (!fullyIdle && reason != "USER_CANCELED") ? "working" : isSubagent ? "idle" : "done"
     default: exitAntigravityHook(eventName: eventName)
     }
 
@@ -394,6 +396,8 @@ struct ProjectWindow {
 
 /// The Claude app's own folder: its sessions without a project run in subfolders of it.
 let claudeAppFolder = home.appendingPathComponent("Library/Application Support/Claude").path
+/// Stands for all of Antigravity's conversations without a project: each runs in its own ~/.gemini/antigravity*/brain/<id>/.
+let antigravityFolder = home.appendingPathComponent(".gemini/antigravity").path
 
 struct AgentSession {
     let file: String; let cwd: String; let root: String; let app: String; let hasPID: Bool
@@ -404,6 +408,8 @@ struct AgentSession {
         guard hasPID, !app.isEmpty, !isVSCode(app), !root.isEmpty, !isTemporary(root) else { return nil }
         if root.hasPrefix(home.appendingPathComponent(".codex/").path) { return nil }   // Codex's internal sessions
         if root.hasPrefix(claudeAppFolder + "/") { return claudeAppFolder }
+        if root.hasPrefix(antigravityFolder),
+           root.dropFirst(antigravityFolder.count).range(of: "^[^/]*/brain/", options: .regularExpression) != nil { return antigravityFolder }
         if let worktree = root.range(of: "/.claude/worktrees/") { return String(root[..<worktree.lowerBound]) }
         return root
     }
@@ -887,7 +893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   vscodeWindow(of: session, in: windows) == nil else { continue }
             let idle = session.state == .idle || (session.state == .done && seenInApp(session))
             if idle && Date().timeIntervalSince(session.updatedAt) > 60 * 60 { continue }
-            lights[id] = ProjectWindow(id: id, path: project, name: (project as NSString).lastPathComponent,
+            lights[id] = ProjectWindow(id: id, path: project, name: project == antigravityFolder ? "Antigravity" : (project as NSString).lastPathComponent,
                                        openedAt: appLightsSince[id] ?? isoFormatter.string(from: Date()), app: session.app)
         }
         appLightsSince = lights.mapValues(\.openedAt)
@@ -984,8 +990,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// "my-app · Agent done", with the app's name outside VS Code: a project can have a light for each app.
     func title(_ w: ProjectWindow) -> String {
-        let app = w.path == claudeAppFolder ? nil : w.app.map(appName)
-        return [w.name, app, (states[w.id] ?? .idle).label].compactMap { $0 }.joined(separator: " · ")
+        let app = w.app.map(appName)
+        return [w.name, app == w.name ? nil : app, (states[w.id] ?? .idle).label].compactMap { $0 }.joined(separator: " · ")
     }
 
     @objc func clicked(_ sender: NSStatusBarButton) {
@@ -1003,7 +1009,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 entry.state = p.id == currentPalette() ? .on : .off
             }
             menu.addItem(withTitle: "Palette", action: nil, keyEquivalent: "").submenu = paletteMenu
-            if w.path != claudeAppFolder {   // not a project
+            if w.path != claudeAppFolder && w.path != antigravityFolder {   // not projects
                 let pin = menu.addItem(withTitle: "Pin \(w.name)", action: #selector(togglePin(_:)), keyEquivalent: "")
                 pin.target = self
                 pin.representedObject = id

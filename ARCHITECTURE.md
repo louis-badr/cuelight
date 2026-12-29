@@ -87,7 +87,7 @@ One file per Claude Code, Codex, or Antigravity session, written by the hook (th
 }
 ```
 
-- `state` ∈ `idle` | `working` | `waiting` | `done`. `done`: the agent finished its turn (`Stop`). `idle`: nothing was asked yet in this session.
+- `state` ∈ `idle` | `working` | `waiting` | `done`. `done`: the agent finished its turn (`Stop`). `idle`: nothing was asked yet in this session, or it is an Antigravity subagent that finished (only the main conversation's end is a result to look at).
 - `updatedAt`: when the hook wrote this `state`.
 - `agent`: `claude`, `codex`, or `antigravity`.
 - `pid`: the Claude Code process, from `CLAUDE_PID`. Codex and Antigravity don't expose theirs: outside VS Code, the hook records its first ancestor process that isn't a shell; inside VS Code, an empty string. Whatever their `pid`, their sessions are dropped after 24 hours without an event (Antigravity has no `SessionEnd`).
@@ -129,7 +129,7 @@ Settings chosen in the app's menu (right-click on a light). Written by the app, 
 - **One light per file in `windows/`**, that is per open VS Code window.
 - **One light per project and app** for the agent sessions that match no VS Code window: a project with sessions in Terminal and in the Claude app has two lights, one for each. The app keeps these lights in memory; nothing is written to `windows/`.
 
-The project of such a light is the session's `root`, with two adjustments: a worktree (`<project>/.claude/worktrees/<name>`) counts as its project, and the Claude app's folders for sessions without a project (under `~/Library/Application Support/Claude/`) all share one light named `Claude`.
+The project of such a light is the session's `root`, with three adjustments: a worktree (`<project>/.claude/worktrees/<name>`) counts as its project; the Claude app's folders for sessions without a project (under `~/Library/Application Support/Claude/`) all share one light named `Claude`; and Antigravity's folders for conversations without a project (`~/.gemini/antigravity*/brain/<conversation-id>/`, subagents included) all share one light per app named `Antigravity`.
 
 A session gets no light of its own if:
 - its `app` is unknown, or is VS Code (its window is closed or has no folder);
