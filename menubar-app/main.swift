@@ -5,6 +5,7 @@
 // (hooks in ~/.claude/settings.json, ~/.codex/hooks.json, and ~/.gemini/config/hooks.json, VS Code extension). Build: ./build.sh
 import AppKit
 import CryptoKit
+import SQLite3
 
 // Must stay identical to PALETTES in vscode-extension/extension.js (see docs/color.md).
 let palettes: [(id: String, label: String, colors: [String])] = [
@@ -402,6 +403,7 @@ let antigravityFolder = home.appendingPathComponent(".gemini/antigravity").path
 struct AgentSession {
     let file: String; let cwd: String; let root: String; let app: String; let hasPID: Bool
     let state: AgentState; let updatedAt: Date
+    var watched = false   // an Antigravity session that may start waiting, or stop, without an event
 
     /// The project of this session's light when no VS Code window has it, nil if it gets none (see ARCHITECTURE.md).
     var project: String? {
@@ -454,9 +456,33 @@ func openWindows() -> [ProjectWindow] {
     return result.sorted { ($0.openedAt, $0.id) < ($1.openedAt, $1.id) }
 }
 
+/// The Antigravity conversations waiting for an approval, which no hook tells: read from Antigravity's own
+/// database, never written to (see docs/antigravity-hooks.md). Empty if it can't be read.
+func waitingAntigravityConversations() -> Set<String> {
+    var result: Set<String> = []
+    for folder in ["antigravity", "antigravity-ide", "antigravity-cli"] {
+        let file = home.appendingPathComponent(".gemini/\(folder)/conversation_summaries.db")
+        guard FileManager.default.fileExists(atPath: file.path) else { continue }
+        // A read-only open fails when no other process has the database open: nothing changes it then, hence "immutable".
+        for options in ["mode=ro", "mode=ro&immutable=1"] {
+            var db: OpaquePointer?, query: OpaquePointer?
+            defer { sqlite3_finalize(query); sqlite3_close(db) }
+            guard sqlite3_open_v2("\(file.absoluteString)?\(options)", &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK,
+                  sqlite3_prepare_v2(db, "SELECT conversation_id FROM conversation_summaries WHERE has_waiting_steps = 1", -1, &query, nil) == SQLITE_OK
+            else { continue }
+            while sqlite3_step(query) == SQLITE_ROW {
+                if let id = sqlite3_column_text(query, 0) { result.insert(String(cString: id)) }
+            }
+            break
+        }
+    }
+    return result
+}
+
 /// The agent sessions still alive. Deletes the files of the others.
 func openSessions() -> [AgentSession] {
     var result: [AgentSession] = []
+    lazy var waitingForApproval = waitingAntigravityConversations()
     for url in jsonFiles("sessions") {
         guard let json = readJSON(url),
               let event = json["event"] as? [String: Any],
@@ -468,16 +494,18 @@ func openSessions() -> [AgentSession] {
         let stale = (pid == nil || json["agent"] as? String != "claude")
             && updatedAt.map { Date().timeIntervalSince($0) > 24 * 60 * 60 } ?? false
         if stale || pid.map({ !isAlive($0) }) ?? false { try? FileManager.default.removeItem(at: url); continue }
-        let state: AgentState
+        var state: AgentState
         switch json["state"] as? String {
         case "working": state = .working
         case "waiting": state = .waiting
         case "done": state = .done
         default: state = .idle
         }
+        let watched = json["agent"] as? String == "antigravity" && state == .working
+        if watched, let id = event["session_id"] as? String, waitingForApproval.contains(id) { state = .waiting }
         result.append(AgentSession(file: url.lastPathComponent, cwd: cwd, root: json["root"] as? String ?? cwd,
                                    app: json["app"] as? String ?? "", hasPID: pid != nil,
-                                   state: state, updatedAt: updatedAt ?? .distantPast))
+                                   state: state, updatedAt: updatedAt ?? .distantPast, watched: watched))
     }
     return result
 }
@@ -792,6 +820,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var spinners: [String: (layer: CAShapeLayer, key: String)] = [:]
     var watchers: [DispatchSourceFileSystemObject] = []
     var refreshPending = false
+    var recheckPending = false                 // see AgentSession.watched
     var groupCheck: DispatchWorkItem?
     var regrouped = false                      // lights re-created, not seen side by side since
     var unseenDone: Set<String>?               // turns ended and not seen at the last refresh (nil before the first)
@@ -902,6 +931,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func refresh() {
         let sessions = openSessions()
+        if !recheckPending && sessions.contains(where: \.watched) {
+            recheckPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.recheckPending = false
+                self?.refresh()
+            }
+        }
         var open = openWindows()
         open += appLights(sessions, besides: open)
         let result = statesByWindow(open, sessions, seenInApp: seenInApp)

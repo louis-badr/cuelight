@@ -146,6 +146,7 @@ A session's `cwd` can be a subfolder of the project. The app matches each sessio
 
 ## State of a light
 
+- An Antigravity session that is `working` counts as `waiting` while Antigravity's own database says it waits for an approval: no hook tells it (see [docs/antigravity-hooks.md](docs/antigravity-hooks.md)). The session file isn't changed.
 - No matching session: `idle` (drawn the same as an idle session, see [docs/menubar-app.md](docs/menubar-app.md)).
 - Otherwise, the most urgent state among its sessions: `waiting` > `done` > `working` > `idle`.
 - A `done` session counts as `idle` once its result was seen: the window has the focus (`focused`), or had it after the turn ended (`lastFocusedAt` ≥ the session's `updatedAt`). Clicking the light focuses the window, so it marks the result as seen.

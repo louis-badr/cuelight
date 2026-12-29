@@ -38,9 +38,17 @@ The installed command includes a shell fallback so Antigravity still receives va
 
 (`printf '{"decision":"allow"}\n'` for `PreToolUse`).
 
+## Waiting for an approval
+
+No hook tells that Antigravity is asking to approve a command or an edit: `PreToolUse` runs before the prompt, whether there will be one or not. The app reads it from Antigravity's own database instead, `~/.gemini/<antigravity | antigravity-ide | antigravity-cli>/conversation_summaries.db` (SQLite): `has_waiting_steps` is 1 for the conversations that wait for the user.
+
+- Checked with `agy`: it becomes 1 about 2 seconds after the prompt shows up, and 0 again about 2 seconds after the answer, approved or not.
+- The database is only ever opened read-only, and only while an Antigravity session is `working`: the app then checks every 2 seconds.
+- This is not a documented interface. If the file or the column goes away, only `ask_question` and `ask_permission` show as `waiting`, through the hooks.
+
 ## Known limitations
 
-- **`waiting` coverage**: Antigravity does not expose a generic `PermissionRequest` or `Notification` hook when its permission policy pauses to ask for command or edit approval. Only explicit `ask_question` and `ask_permission` tool calls transition the light to `waiting`.
+- **Interrupted turns**: pressing Esc on an approval prompt in `agy` sent no `Stop`, so the light keeps showing `working` until the next event or the end of the process.
 - **No `SessionEnd` and no PID**: Antigravity does not expose a host PID or emit `SessionEnd` when the side panel closes. Once a `done` turn is seen (window focused), the light returns to `idle`, and session files are removed after 24 hours without an event.
 - **Outside VS Code**: the hook records its first ancestor process that isn't a shell as the PID. Checked with `agy -p`, where it is the `agy` process. `agy` can also attach to a shared server; its hooks may then report the server's PID and app instead (not checked).
 - **Subagents**: Subagent conversations share the project's light and emit `Stop` independently. The main conversation stays `working` while they run (its `Stop` has `fullyIdle: false`), then emits a last `Stop` of its own. If a version doesn't send `rootConversationId`, a subagent counts as a main conversation and its end shows as `done`.
